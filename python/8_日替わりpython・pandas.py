@@ -1164,24 +1164,271 @@ print(result3)
 #   }
 
 
+### 日替わりPython・pandas｜売上集計データの生成・整合性検証・CSV出力パイプライン
+# 業務背景
+# 売上明細データから、日付・商品単位の売上集計データを生成し、後続のデータ分析処理で利用するCSVファイルとして出力する必要があります。
+# ただし、入力データに異常がある場合や、集計前後で売上数量・売上金額の合計が一致しない場合、誤ったデータが後続処理に渡らないようにします。
+# そこで、以下の処理を一連のパイプラインとして実装。
+#
+#   売上明細データ
+#     ↓
+#   A：入力データの品質検証
+#     ↓
+#   B：売上集計・集計前後の整合性検証
+#     ↓
+#   C：CSV出力・処理結果の管理
+#     ↓
+#   売上集計CSV 品質検証・整合性検証で異常を検出した場合はCSV出力を行わない
+#
+# 今回使用する知識・技術・構文
+#   必須カラムの存在確認、isna()、duplicated()、カラム同士の演算、groupby()、sum()、reset_index()、sort_values()
+#   shape[0]、int()、to_csv()、if による条件分岐、raise ValueError、try / except、logging
+#
+# 使用データ
+import pandas as pd
+import logging
+logging.basicConfig(level=logging.INFO)
+df_sales = pd.DataFrame({
+    "sale_id": [1, 2, 3, 4, 5, 6, 7, 8],
+    "sale_date": [
+        "2026-11-01",
+        "2026-11-01",
+        "2026-11-01",
+        "2026-11-02",
+        "2026-11-02",
+        "2026-11-02",
+        "2026-11-03",
+        "2026-11-03"
+    ],
+    "product_id": ["P001", "P001", "P002", "P001", "P002", "P002", "P001", "P003"],
+    "quantity": [2, 3, 1, 4, 2, 3, 1, 2],
+    "unit_price": [1000, 1200, 2500, 1000, 2500, 2000, 1000, 1500]
+})
 
+# 作成する関数
+#   def run_sales_aggregation_pipeline(df_sales, output_csv):
+#   df_sales	売上明細のDataFrame
+#   output_csv	出力先CSVファイルのパス（文字列）
+#
+# A：入力データの品質検証
+#   以下の条件を検証してください。
+#     sale_id、sale_date、product_id、quantity、unit_price が存在すること。
+#     上記5カラムにNULLが存在しないこと。
+#     sale_id に重複が存在しないこと。
+#     quantity がすべて0より大きいこと。
+#     unit_price がすべて0以上であること。
+#   いずれかの条件を満たさない場合は、エラーメッセージを指定した ValueError を発生させ、後続処理を行わないでください。
+#   なお、今回は入力データの日付形式・データ型は正しいことを前提とします。
+# B：売上集計・集計前後の整合性検証
+#   売上金額の算出
+#     各売上明細について、以下の計算を行ってください。
+#     sales = quantity × unit_price
+#     なお、引数として受け取った元の df_sales は変更しないでください。
+#   売上データの集計
+#     sale_date、product_id 単位で以下の項目を集計してください。
+#     出力カラム        内容
+#     sale_date       売上日
+#     product_id      商品ID
+#     total_quantity  売上数量の合計
+#     total_sales     売上金額の合計
+#     出力カラムは上記の順序としてください。
+#     sale_date の昇順、product_id の昇順でソートし、インデックスを振り直してください。
+#   集計前後の整合性検証
+#     以下の2項目を検証してください。
+#     検証項目    集計前           集計後
+#     売上数量    quantityの合計   total_quantityの合計
+#     売上金額    salesの合計      total_salesの合計
+#     両項目について、集計前後の合計値が一致することを確認してください。
+#     いずれかが一致しない場合は、エラーメッセージを指定した ValueError を発生させ、CSV出力を行わないでください。
+# C：CSV出力・処理結果の管理
+#   CSV出力
+#     A・Bの処理がすべて正常に完了した場合のみ、集計後のDataFrameを output_csv に出力してください。
+#     CSV出力時にはインデックスを含めないでください。
+# 戻り値
+# 以下の構造の辞書を戻り値としてください。
+#   {
+#     "status": "OK",
+#     "error_count": 0,
+#     "input_count": 0,
+#     "output_count": 0,
+#     "total_quantity": 0,
+#     "total_sales": 0,
+#     "output_csv": None
+#   }
+# 正常終了時
+#   キー	格納する値
+#   status	"OK"
+#   error_count	0
+#   input_count	入力DataFrameの行数
+#   output_count	集計後のDataFrameの行数
+#   total_quantity	集計後の売上数量の合計
+#   total_sales	集計後の売上金額の合計
+#   output_csv	出力したCSVファイルのパス
+#   数値の戻り値はすべてPython標準の int 型としてください。
+# 異常終了時
+# ValueError または OSError を捕捉し、以下の処理を行ってください。
+#   status を "ERROR" とする。
+#   error_count を1とする。
+#   その他の戻り値はすべて初期値とする。
+#   エラー内容をログに出力する。
+# ログ出力
+# 今回は以下の粒度でログを出力してください。
+#   出力タイミング     ログレベル  出力内容
+#   Aの正常完了時      INFO      入力データの品質検証成功
+#   B-2の正常完了時    INFO      集計前・集計後の行数
+#   B-3の正常完了時    INFO      集計前後の整合性検証成功
+#   C-1の正常完了時    INFO      CSV出力成功・出力先パス
+#   異常検出時        ERROR      エラー内容
+#   メッセージの具体的な文言は任意です。上記以外のログ出力は必須としません。
 
+import pandas as pd
+import logging
+def run_sales_aggregation_pipeline(df_sales, output_csv):
+    try:
+        required_col = ["sale_id", "sale_date", "product_id", "quantity", "unit_price"]
+        missing_col = any(col not in df_sales.columns for col in required_col)
+        invalid_mask = (
+            missing_col
+            or df_sales["sale_id"].isna().any()
+            or df_sales["sale_date"].isna().any()
+            or df_sales["product_id"].isna().any()
+            or df_sales["quantity"].isna().any()
+            or df_sales["unit_price"].isna().any()
+            or df_sales.duplicated(subset=["sale_id"], keep=False).any()
+            or (df_sales["quantity"] <= 0).any()
+            or (df_sales["unit_price"] < 0).any()
+        )
+        if invalid_mask:
+            raise ValueError("入力データの品質検証に失敗")
+        else:
+            logging.info("入力データの品質検証に成功")
 
+        df_sales_agg = df_sales.copy()
+        df_sales_agg["sales"] = df_sales["quantity"] * df_sales["unit_price"]
+        df_sales_agg = df_sales_agg.groupby(
+            ["sale_date", "product_id"],
+            as_index=False
+        ).agg(
+            total_quantity=("quantity", "sum"),
+            total_sales=("sales", "sum")
+        )
+        df_sales_agg = df_sales_agg.sort_values(
+            by=["sale_date", "product_id"],
+            ascending=[True, True]
+        )
+        df_sales_agg = df_sales_agg.reset_index(drop=True)
 
+        input_count = df_sales.shape[0]
+        output_count = df_sales_agg.shape[0]
+        logging.info(f"集計前の行数: {input_count}\n集計後の行数: {output_count}")
 
+        if df_sales["quantity"].sum() != df_sales_agg["total_quantity"].sum():
+            raise ValueError("集計前後の売上数量の整合性検証に失敗")
+        else:
+            logging.info("集計前後の売上数量の整合性検証に成功")
+        if (df_sales["quantity"] * df_sales["unit_price"]).sum() != df_sales_agg["total_sales"].sum():
+            raise ValueError("集計前後の売上金額の整合性検証に失敗")
+        else:
+            logging.info("集計前後の売上金額の整合性検証に成功")
 
+        df_sales_agg.to_csv(output_csv, index=False)
+        logging.info(f"CSV出力成功: {output_csv}")
 
+        return {
+            "status": "OK",
+            "error_count": 0,
+            "input_count": input_count,
+            "output_count": output_count,
+            "total_quantity": int(df_sales_agg["total_quantity"].sum()),
+            "total_sales": int(df_sales_agg["total_sales"].sum()),
+            "output_csv": output_csv
+        }
 
+    except (ValueError, OSError) as e:
+        logging.error(e)
+        return {
+            "status": "ERROR",
+            "error_count": 1,
+            "input_count": 0,
+            "output_count": 0,
+            "total_quantity": 0,
+            "total_sales": 0,
+            "output_csv": None
+        }
 
+# 実行ケース
+# ケース1：正常データの場合
+# 最初に提示したデータを使用してください。
+result1 = run_sales_aggregation_pipeline(
+    df_sales,
+    "sales_summary_case1.csv"
+)
+print(result1)
+read1 = pd.read_csv("sales_summary_case1.csv")
+print(read1)
 
+# 期待する戻り値：
+#   {
+#     "status": "OK",
+#     "error_count": 0,
+#     "input_count": 8,
+#     "output_count": 6,
+#     "total_quantity": 18,
+#     "total_sales": 27100,
+#     "output_csv": "sales_summary_case1.csv"
+#   }
+# 期待するCSVの内容：
+#   sale_date	product_id	total_quantity	total_sales
+#   2026-11-01	P001	5	5600
+#   2026-11-01	P002	1	2500
+#   2026-11-02	P001	4	4000
+#   2026-11-02	P002	5	11000
+#   2026-11-03	P001	1	1000
+#   2026-11-03	P003	2	3000
 
+# ケース2：入力データに異常が存在する場合
+df_sales_case2 = df_sales.copy()
+df_sales_case2.loc[
+    df_sales_case2["sale_id"] == 3, "quantity"
+] = -1
+result2 = run_sales_aggregation_pipeline(
+    df_sales_case2,
+    "sales_summary_case2.csv"
+)
+print(result2)
 
+# 期待する戻り値：
+#   {
+#     "status": "ERROR",
+#     "error_count": 1,
+#     "input_count": 0,
+#     "output_count": 0,
+#     "total_quantity": 0,
+#     "total_sales": 0,
+#     "output_csv": None
+#   }
+#   CSV出力処理が実行されないこと。
 
+# ケース3：CSV出力に失敗する場合
+# 存在しないディレクトリを出力先として指定します。
+# 以下の nonexistent_dir_step8 が実行環境に存在しないことを前提とします。
+result3 = run_sales_aggregation_pipeline(
+    df_sales,
+    "nonexistent_dir_step8/sales_summary.csv"
+)
+print(result3)
 
-
-
-
-
+# 期待する戻り値：
+#   {
+#     "status": "ERROR",
+#     "error_count": 1,
+#     "input_count": 0,
+#     "output_count": 0,
+#     "total_quantity": 0,
+#     "total_sales": 0,
+#     "output_csv": None
+#   }
+#   品質検証・集計・整合性検証は正常に完了するものの、CSV出力時のエラーが捕捉されること。
 
 
 
