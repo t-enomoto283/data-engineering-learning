@@ -912,19 +912,256 @@ result3 = run_validated_incremental_pipeline(
 print(result3)
 
 
+### 日替わりPython・pandas｜売上データの突合・差分検出パイプライン
+# 業務背景
+# 売上管理システムから取得した売上データと、データ基盤に格納されている売上データについて、内容が一致しているかを定期的に検証する必要があります。
+# 具体的には、以下の差分を検出します。
+#   売上管理システムにのみ存在する売上データ
+#   データ基盤にのみ存在する売上データ
+#   両方に存在するが、売上金額が一致していないデータ
+# これらを検出し、処理結果と差分データを返す関数を作成。
+# なお今回はBigQueryへの接続・データ格納は行いません。
+#
+# 今回使用する知識・技術・構文
+#   isna()、duplicated()、merge()、how="outer"、validate="one_to_one"、indicator=True、複数条件によるレコード抽出
+#   shape[0]、int() による型変換、if による条件分岐、raise ValueError、try / except、logging、辞書による処理結果の管理
+#
+# 使用データ
+import pandas as pd
+import logging
+logging.basicConfig(level=logging.INFO)
+df_source = pd.DataFrame({
+    "sale_id": [1, 2, 3, 4, 5, 6],
+    "sales": [3000, 5000, 2400, 8000, 1500, 6000]
+})
+df_target = pd.DataFrame({
+    "sale_id": [1, 2, 3, 4, 5, 7],
+    "sales": [3000, 4500, 2400, 8000, 2000, 3500]
+})
 
+# 作成する関数
+#   def run_sales_reconciliation(df_source, df_target):
+#   df_source	売上管理システム側のDataFrame
+#   df_target	データ基盤側のDataFrame
+# A：入力データの品質検証
+#   両方のDataFrameについて、以下を検証してください。
+#     sale_id、sales カラムが存在すること。
+#     sale_id にNULLが存在しないこと。
+#     sale_id に重複が存在しないこと。
+#     sales にNULLが存在しないこと。
+#     sales に負数が存在しないこと。
+#   いずれかの条件を満たさない場合は ValueError を発生させ、後続処理を行わないでください。
+# B：データの突合・差分検出
+#   df_source を左表、df_target を右表とし、sale_id をキーとして結合してください。
+#   結合関係は1対1であることを保証してください。
+#   結合後、以下の条件に従って差分データを取得してください。
+#     差分区分          判定条件
+#     source_only     df_sourceにのみ存在する
+#     target_only     df_targetにのみ存在する
+#     sales_mismatch  両方に存在するがsalesが一致しない
+#   差分データはそれぞれ独立したDataFrameとして取得し、sale_id の昇順でソートし、インデックスを振り直してください。
+#   各DataFrameの出力カラムは以下の3カラムとします。
+#     ["sale_id", "sales_source", "sales_target"]
+#   片方にしか存在しないデータについては、存在しない側の売上金額を欠損値のままとしてください。0への変換は不要です。
+# C：処理結果の管理
+#   以下の構造の辞書を戻り値としてください。
+#   {
+#     "status": "OK",
+#     "error_count": 0,
+#     "warning_count": 0,
+#     "source_only_count": 0,
+#     "target_only_count": 0,
+#     "sales_mismatch_count": 0,
+#     "source_only": None,
+#     "target_only": None,
+#     "sales_mismatch": None
+#   }
+#   正常終了時
+#     status は "OK" とする。
+#     error_count は0とする。
+#     各差分件数を取得する。
+#     warning_count は3種類の差分件数の合計とする。
+#     各差分データを対応するキーに格納する。
+#     件数はすべてPython標準の int 型とする。
+#     差分が0件の場合も、対応するカラムを持つ空のDataFrameを格納する。
+#     今回、データ間の差分はERRORではなくWARNINGとして扱います。
+#   異常終了時
+#     ValueError を捕捉し、以下の処理を行ってください。
+#     status を "ERROR" とする。
+#     error_count を1とする。
+#     その他の戻り値は初期値のままとする。
+#     エラー内容をログに出力する。
+#   また、正常時についても各処理段階および差分検出件数を適切にログ出力してください。
 
+import pandas as pd
+import logging
+from pandas.errors import MergeError
 
+def run_sales_reconciliation(df_source, df_target):
+    try:
+        required_col = ["sale_id", "sales"]
+        missing_source_col = any(rc not in df_source.columns for rc in required_col)
+        missing_target_col = any(rc not in df_target.columns for rc in required_col)
+        invalid_mask = (
+                missing_source_col
+                or missing_target_col
+                or df_source["sale_id"].isna().any()
+                or df_target["sale_id"].isna().any()
+                or df_source.duplicated(subset=["sale_id"], keep=False).any()
+                or df_target.duplicated(subset=["sale_id"], keep=False).any()
+                or df_source["sales"].isna().any()
+                or df_target["sales"].isna().any()
+                or (df_source["sales"] < 0).any()
+                or (df_target["sales"] < 0).any()
+        )
+        if invalid_mask:
+            raise ValueError("入力データの品質検証に失敗しました")
+        else:
+            logging.info("入力データの品質検証に成功しました")
 
+        joined_df = df_source.merge(
+            df_target,
+            on="sale_id",
+            how="outer",
+            validate="one_to_one",
+            indicator=True,
+        )
+        logging.info("データの結合処理が完了しました")
+        source_only = joined_df[
+            joined_df["_merge"] == "left_only"
+        ]
+        source_only = source_only[
+            ["sale_id", "sales_x", "sales_y"]
+        ].rename(
+            columns={"sales_x": "sales_source", "sales_y": "sales_target"}
+        )
+        source_only = source_only.sort_values(by="sale_id", ascending=True)
+        source_only = source_only.reset_index(drop=True)
+        source_only_count = int(source_only.shape[0])
+        if source_only_count > 0:
+            logging.warning(f"source_only: {source_only_count}records")
+        else:
+            logging.info(f"source_only: {source_only_count}records")
 
+        target_only = joined_df[
+            joined_df["_merge"] == "right_only"
+        ]
+        target_only = target_only[
+            ["sale_id", "sales_x", "sales_y"]
+        ].rename(
+            columns={"sales_x": "sales_source", "sales_y": "sales_target"}
+        )
+        target_only = target_only.sort_values(by="sale_id", ascending=True)
+        target_only = target_only.reset_index(drop=True)
+        target_only_count = int(target_only.shape[0])
+        if target_only_count > 0:
+            logging.warning(f"target_only: {target_only_count}records")
+        else:
+            logging.info(f"target_only: {target_only_count}records")
 
+        sales_mismatch = joined_df[
+            (joined_df["_merge"] == "both") & (joined_df["sales_x"] != joined_df["sales_y"])
+        ]
+        sales_mismatch = sales_mismatch[
+            ["sale_id", "sales_x", "sales_y"]
+        ].rename(
+            columns={"sales_x": "sales_source", "sales_y": "sales_target"}
+        )
+        sales_mismatch = sales_mismatch.sort_values(by="sale_id", ascending=True)
+        sales_mismatch = sales_mismatch.reset_index(drop=True)
+        sales_mismatch_count = int(sales_mismatch.shape[0])
+        if sales_mismatch_count > 0:
+            logging.warning(f"sales_mismatch: {sales_mismatch_count}records")
+        else:
+            logging.info(f"sales_mismatch: {sales_mismatch_count}records")
 
+        warning_count = (source_only_count + target_only_count + sales_mismatch_count)
+        if warning_count == 0:
+            logging.info(f"差分: {warning_count}records")
 
+        logging.info("処理完了")
+        return {
+            "status": "OK",
+            "error_count": 0,
+            "warning_count": warning_count,
+            "source_only_count": source_only_count,
+            "target_only_count": target_only_count,
+            "sales_mismatch_count": sales_mismatch_count,
+            "source_only": source_only,
+            "target_only": target_only,
+            "sales_mismatch": sales_mismatch,
+        }
 
+    except (ValueError, MergeError) as e:
+        logging.error(e)
+        return {
+            "status": "ERROR",
+            "error_count": 1,
+            "warning_count": 0,
+            "source_only_count": 0,
+            "target_only_count": 0,
+            "sales_mismatch_count": 0,
+            "source_only": None,
+            "target_only": None,
+            "sales_mismatch": None
+        }
 
+# 実行ケース
+# ケース1：差分が存在する場合
+# 最初に提示したデータを使用してください。
+result1 = run_sales_reconciliation(df_source, df_target)
+print(result1)
 
+# 期待する処理結果：
+#   キー	期待値
+#   status	OK
+#   error_count	0
+#   warning_count	4
+#   source_only_count	1
+#   target_only_count	1
+#   sales_mismatch_count	2
 
+# ケース2：差分が存在しない場合
+df_target_case2 = df_source.copy()
+result2 = run_sales_reconciliation(
+    df_source,
+    df_target_case2
+)
+print(result2)
 
+# 期待する処理結果：
+#   キー	期待値
+#   status	OK
+#   error_count	0
+#   warning_count	0
+#   source_only_count	0
+#   target_only_count	0
+#   sales_mismatch_count	0
+# 3種類の差分DataFrameはすべて0件となること。
+
+# ケース3：入力データに重複が存在する場合
+df_target_case3 = df_target.copy()
+df_target_case3.loc[
+    len(df_target_case3)
+] = [2, 4500]
+result3 = run_sales_reconciliation(
+    df_source,
+    df_target_case3
+)
+print(result3)
+
+# 期待する処理結果：
+#   {
+#       "status": "ERROR",
+#       "error_count": 1,
+#       "warning_count": 0,
+#       "source_only_count": 0,
+#       "target_only_count": 0,
+#       "sales_mismatch_count": 0,
+#       "source_only": None,
+#       "target_only": None,
+#       "sales_mismatch": None
+#   }
 
 
 
