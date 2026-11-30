@@ -1305,6 +1305,94 @@ FROM (
 ORDER BY customer_id ASC, target_month ASC;
 
 
+/*
+日替わりSQL｜商品別の売上構成比と主要商品の抽出
+
+業務背景
+EC事業の担当者から、月ごとの売上がどの商品に依存しているのかを把握したいという依頼がありました。
+単純な商品別売上金額だけではなく、月間売上全体に対する各商品の売上構成比を算出し、売上への貢献度が高い商品を抽出する必要があります。
+
+使用データ
+既存の以下のテーブルを使用
+  resonant-tract-508812-p9.sql_training.training16_orders
+  resonant-tract-508812-p9.sql_training.training16_order_items
+
+業務要件
+  対象期間は2026年7月1日〜2026年10月31日とします。
+  購入実績のない月・商品を補完せず、月別・商品別に購入数量、売上金額、購入された注文数（重複を除く）を算出。
+  各月の全商品の合計売上金額を算出してください。
+  各商品について、月間売上全体に対する売上構成比を「売上構成比=商品別月間売上金額/月間全商品売上金額*100」で算出して小数点以下第2位で丸める。
+  丸める前の売上構成比を使用して「売上構成比が30%以上かつ購入された注文数が2件以上」の商品を、主要商品として抽出してください。
+  売上構成比の分母となる月間全商品売上金額には、主要商品の抽出条件を満たさない商品の売上も含めてください。
+  対象月の昇順、商品別月間売上金額の降順、商品IDの昇順で出力する。
+
+出力要件
+  target_month        対象月（月初日・DATE型）
+  product_id          商品ID
+  total_quantity      商品別月間購入数量
+  total_sales         商品別月間売上金額
+  order_count         商品別月間注文数
+  monthly_total_sales 月間全商品売上金額
+  sales_ratio         売上構成比（%）
+*/
+WITH extract_order AS (
+  SELECT
+    target_month,
+    product_id,
+    SUM(quantity) AS total_quantity,
+    SUM(quantity * unit_price) AS total_sales,
+    COUNT(DISTINCT order_id) AS order_count
+  FROM (
+    SELECT
+      DATE_TRUNC(o.order_date, MONTH) AS target_month,
+      i.product_id,
+      i.quantity,
+      i.unit_price,
+      o.order_id,
+    FROM `resonant-tract-508812-p9.sql_training.training16_orders` AS o
+    INNER JOIN `resonant-tract-508812-p9.sql_training.training16_order_items` AS i
+      ON o.order_id = i.order_id
+    WHERE o.order_date BETWEEN DATE '2026-07-01' AND DATE '2026-10-31'
+      AND o.status = 'completed'
+  )
+  GROUP BY target_month, product_id
+),
+monthly_sales AS (
+  SELECT
+    target_month,
+    product_id,
+    total_quantity,
+    total_sales,
+    order_count,
+    monthly_total_sales,
+    SAFE_DIVIDE(total_sales, monthly_total_sales) * 100 AS sales_ratio
+  FROM (
+    SELECT
+      target_month,
+      product_id,
+      total_quantity,
+      total_sales,
+      order_count,
+      SUM(total_sales) OVER (
+        PARTITION BY target_month
+      ) AS monthly_total_sales
+    FROM extract_order
+  )
+)
+SELECT
+  target_month,
+  product_id,
+  total_quantity,
+  total_sales,
+  order_count,
+  monthly_total_sales,
+  ROUND(sales_ratio, 2) AS sales_ratio
+FROM monthly_sales
+WHERE sales_ratio >= 30
+  AND order_count >= 2
+ORDER BY target_month ASC, total_sales DESC, product_id ASC;
+
+
 
 
 
