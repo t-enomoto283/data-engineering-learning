@@ -891,7 +891,7 @@ print(result2)
 #   確認項目	                期待値
 #   増分売上テーブルの総件数     15件
 #   sales_incremental       2026-11-09
-#   inventory_incremental	2026-11-05
+#   inventory_incremental   2026-11-05
 
 # ケース③：ケース②のデータを再実行した場合
 # 期待する戻り値：
