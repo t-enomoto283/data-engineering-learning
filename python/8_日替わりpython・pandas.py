@@ -663,7 +663,7 @@ df_sales = pd.DataFrame({
 #   sales_incremental	    2026-11-06
 #
 # sales_incremental_step7
-# 前問で格納した sale_id が1～10のデータが存在している状態です。
+#   前問で格納した sale_id が1～10のデータが存在している状態です。
 
 # 実装要件
 # 以下の関数を作成してください。
